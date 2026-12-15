@@ -398,6 +398,7 @@ public class SecureNio2Channel extends Nio2Channel  {
         switch (extractor.getResult()) {
         case COMPLETE:
             hostName = extractor.getSNIValue();
+            socket.setSniHostName(hostName);
             clientRequestedApplicationProtocols =
                     extractor.getClientRequestedApplicationProtocols();
             //$FALL-THROUGH$ to set the client requested ciphers

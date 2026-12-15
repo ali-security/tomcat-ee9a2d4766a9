@@ -385,6 +385,39 @@ class Stream extends AbstractStream implements HeaderEmitter {
             headerState = HEADER_STATE_REGULAR;
         }
 
+        if (headerState == HEADER_STATE_REGULAR && coyoteRequest.serverName().isNull() && "host".equals(name)) {
+            // No :authority so use the first Host header as the authority (the
+            // Host header is still added to the request headers below). Without
+            // an authority there is no host name to compare with the SNI host
+            // name (strictSni).
+            String hostName = null;
+            int port = -1;
+            try {
+                int i = Host.parse(value);
+                if (i > -1) {
+                    hostName = value.substring(0, i);
+                    port = Integer.parseInt(value.substring(i + 1));
+                } else {
+                    hostName = value;
+                }
+            } catch (IllegalArgumentException iae) {
+                // Invalid Host value. Leave the authority unset so that the
+                // stream is reset once all the headers have been received.
+                hostName = null;
+            }
+            if (hostName != null) {
+                coyoteRequest.serverName().setString(hostName);
+                if (port > -1) {
+                    coyoteRequest.setServerPort(port);
+                }
+                if (!handler.getProtocol().getHttp11Protocol().checkSni(handler.getSniHostName(),
+                        coyoteRequest.serverName().getString())) {
+                    throw new HpackException(sm.getString("stream.host.sni", getConnectionId(),
+                            getIdentifier(), value, handler.getSniHostName()));
+                }
+            }
+        }
+
         switch (name) {
         case ":method": {
             if (coyoteRequest.method().isNull()) {
@@ -450,6 +483,12 @@ class Stream extends AbstractStream implements HeaderEmitter {
                 throw new HpackException(sm.getString("stream.header.duplicate",
                         getConnectionId(), getIdentifier(), ":authority" ));
             }
+            // Match host name with SNI if required
+            if (!handler.getProtocol().getHttp11Protocol().checkSni(handler.getSniHostName(),
+                    coyoteRequest.serverName().getString())) {
+                throw new HpackException(sm.getString("stream.host.sni", getConnectionId(), getIdentifier(), value,
+                        handler.getSniHostName()));
+            }
             break;
         }
         case "cookie": {
@@ -511,6 +550,14 @@ class Stream extends AbstractStream implements HeaderEmitter {
                 coyoteRequest.requestURI().isNull()) {
             throw new ConnectionException(sm.getString("stream.header.required",
                     getConnectionId(), getIdentifier()), Http2Error.PROTOCOL_ERROR);
+        }
+        if (coyoteRequest.serverName().isNull()) {
+            // Neither :authority nor Host. Every request needs an authority so
+            // that it can be matched with the SNI host name (strictSni). Reset
+            // the stream, as upstream does, rather than the connection.
+            close(new StreamException(sm.getString("stream.header.required",
+                    getConnectionId(), getIdentifier()), Http2Error.PROTOCOL_ERROR, getIdAsInt()));
+            return false;
         }
         // Cookie headers need to be concatenated into a single header
         // See RFC 7540 8.1.2.5
