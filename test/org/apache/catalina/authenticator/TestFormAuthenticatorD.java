@@ -113,7 +113,57 @@ public class TestFormAuthenticatorD extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2019-17563. The session ID must change as soon as the user has been
+     * authenticated by the j_security_check request so that an attacker that
+     * fixed the pre-authentication session ID can not use it to access the
+     * protected resource before the user follows the redirect.
+     */
+    @Test
+    public void testSessionFixationWithCache() throws Exception {
+        doTestSessionFixation(true);
+    }
+
+
+    @Test
+    public void testSessionFixationWithoutCache() throws Exception {
+        doTestSessionFixation(false);
+    }
+
+
+    private void doTestSessionFixation(boolean cache) throws Exception {
+        SimpleHttpClient client = setupTest(cache);
+
+        // Initial request - receive login form and the pre-authentication
+        // session ID (the ID an attacker would fix in the user's browser)
+        requestStandard(client, null, true);
+        String preAuthSessionId = client.getSessionId();
+        Assert.assertNotNull(preAuthSessionId);
+
+        // Submit login form - receive redirect
+        submitFormAuth(client, STANDARD_USER);
+        String postAuthSessionId = client.getSessionId();
+        Assert.assertNotNull(postAuthSessionId);
+        // The session ID must be changed by the successful login request
+        Assert.assertNotEquals(preAuthSessionId, postAuthSessionId);
+
+        // Attacker requests the original page with the fixed (old) session ID
+        // before the user follows the redirect. Must not be authenticated.
+        client.setSessionId(preAuthSessionId);
+        requestStandard(client, null, true);
+
+        // User follows the redirect with the new session ID
+        client.setSessionId(postAuthSessionId);
+        requestStandard(client, STANDARD_USER, false);
+    }
+
+
     private SimpleHttpClient setupTest() throws Exception {
+        return setupTest(true);
+    }
+
+
+    private SimpleHttpClient setupTest(boolean cache) throws Exception {
         Tomcat tomcat = getTomcatInstance();
 
         // No file system docBase required
@@ -163,7 +213,9 @@ public class TestFormAuthenticatorD extends TomcatBaseTest {
         lc.setLoginPage("/login");
         lc.setErrorPage("/error");
         ctx.setLoginConfig(lc);
-        ctx.getPipeline().addValve(new FormAuthenticator());
+        FormAuthenticator formAuthenticator = new FormAuthenticator();
+        formAuthenticator.setCache(cache);
+        ctx.getPipeline().addValve(formAuthenticator);
 
         tomcat.start();
 
