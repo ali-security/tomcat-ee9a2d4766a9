@@ -344,6 +344,8 @@ public class AjpProcessor extends AbstractProcessor {
 
         boolean cping = false;
         boolean keptAlive = false;
+        // recycle() resets the error state so track separately if the connection must be closed
+        boolean closeConnection = false;
 
         while (!getErrorState().isError() && !protocol.isPaused()) {
             // Parsing the request header
@@ -463,12 +465,21 @@ public class AjpProcessor extends AbstractProcessor {
             // Set keep alive timeout for next request
             socketWrapper.setReadTimeout(protocol.getKeepAliveTimeout());
 
+            /*
+             * Recycling resets the error state. If the request ended in error, the connection must be closed without
+             * reading any further messages. Any unread body packet is still on the connection and must not be parsed
+             * as the start of the next request.
+             */
+            closeConnection = getErrorState().isError();
             recycle();
+            if (closeConnection) {
+                break;
+            }
         }
 
         rp.setStage(org.apache.coyote.Constants.STAGE_ENDED);
 
-        if (getErrorState().isError() || protocol.isPaused()) {
+        if (closeConnection || getErrorState().isError() || protocol.isPaused()) {
             return SocketState.CLOSED;
         } else {
             if (isAsync()) {
@@ -1040,15 +1051,16 @@ public class AjpProcessor extends AbstractProcessor {
 
         responseFinished = true;
 
-        // Swallow the unread body packet if present
-        if (waitingForBodyMessage || first && request.getContentLengthLong() > 0) {
-            refillReadBuffer(true);
-        }
-
-        // Add the end message
         if (getErrorState().isError()) {
+            // Write the end and close message
             socketWrapper.write(true, endAndCloseMessageArray, 0, endAndCloseMessageArray.length);
         } else {
+            // Swallow the unread body packet if present
+            if (waitingForBodyMessage || first && request.getContentLengthLong() > 0) {
+                refillReadBuffer(true);
+            }
+
+            // Write the end message
             socketWrapper.write(true, endMessageArray, 0, endMessageArray.length);
         }
         socketWrapper.flush(true);
